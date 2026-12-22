@@ -1,25 +1,10 @@
 package com.cleantv.launcher
 
-import android.app.ActivityManager
-import android.content.Context
-import android.content.Intent
-import android.content.pm.ApplicationInfo
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.Drawable
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
-import android.os.StatFs
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -29,19 +14,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -50,485 +28,321 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
-import androidx.tv.material3.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import androidx.tv.material3.darkColorScheme
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
-
-private val Context.dataStore by preferencesDataStore(name = "cleantv_prefs")
-
-private object PrefKeys {
-    val PINNED_APPS = stringSetPreferencesKey("pinned_apps")
-    val HIDDEN_APPS = stringSetPreferencesKey("hidden_apps")
-    val WALLPAPER_ID = intPreferencesKey("wallpaper_id")
-}
-
-data class TvAppInfo(
-    val packageName: String,
-    val label: String,
-    val bannerOrIcon: ImageBitmap,
-    val isBanner: Boolean,
-    val isSystemApp: Boolean,
-    val apkSizeMb: Float
-)
-
-data class JunkScanResult(
-    val files: List<File>,
-    val totalBytes: Long
-)
-
-enum class ScreenRoute {
-    HOME, CLEANER, DRAWER
-}
-
-private val BgObsidian = Color(0xFF080A0F)
-private val CardGlass = Color(0xFF141824)
-private val AccentCyan = Color(0xFF00E5FF)
-private val AccentEmerald = Color(0xFF10B981)
-private val AccentAmber = Color(0xFFF59E0B)
-private val AccentRose = Color(0xFFF43F5E)
-private val TextPrimary = Color(0xFFF8FAFC)
-private val TextSecondary = Color(0xFF94A3B8)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            CleanTvRootApp()
-        }
+        setContent { CleanTvApp() }
     }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun CleanTvRootApp() {
-    val context = LocalContext.current
+fun CleanTvApp() {
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var tab by remember { mutableStateOf(Tab.HOME) }
+    var apps by remember { mutableStateOf<List<TvApp>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var menuApp by remember { mutableStateOf<TvApp?>(null) }
+    var showGuide by remember { mutableStateOf(false) }
 
-    var currentRoute by remember { mutableStateOf(ScreenRoute.HOME) }
-    var allApps by remember { mutableStateOf<List<TvAppInfo>>(emptyList()) }
-    var isLoadingApps by remember { mutableStateOf(true) }
-    var selectedAppForMenu by remember { mutableStateOf<TvAppInfo?>(null) }
-    var showLauncherGuideDialog by remember { mutableStateOf(false) }
-
-    val pinnedPackages by context.dataStore.data
-        .map { it[PrefKeys.PINNED_APPS] ?: emptySet() }
-        .collectAsState(initial = emptySet())
-
-    val hiddenPackages by context.dataStore.data
-        .map { it[PrefKeys.HIDDEN_APPS] ?: emptySet() }
-        .collectAsState(initial = emptySet())
-
-    val wallpaperId by context.dataStore.data
-        .map { it[PrefKeys.WALLPAPER_ID] ?: 0 }
-        .collectAsState(initial = 0)
+    val pinned by ctx.dataStore.data.map { it[Keys.PINNED] ?: emptySet() }.collectAsState(emptySet())
+    val hidden by ctx.dataStore.data.map { it[Keys.HIDDEN] ?: emptySet() }.collectAsState(emptySet())
+    val theme by ctx.dataStore.data.map { it[Keys.THEME] ?: 0 }.collectAsState(0)
 
     LaunchedEffect(Unit) {
-        allApps = loadInstalledTvApps(context)
-        isLoadingApps = false
-        if (pinnedPackages.isEmpty() && allApps.isNotEmpty()) {
-            val defaults = allApps.filter { !it.isSystemApp }.take(6).map { it.packageName }.toSet()
-            if (defaults.isNotEmpty()) {
-                context.dataStore.edit { it[PrefKeys.PINNED_APPS] = defaults }
-            }
+        apps = fetchApps(ctx)
+        loading = false
+        if (pinned.isEmpty() && apps.isNotEmpty()) {
+            val defaults = apps.filter { !it.isSys }.take(6).map { it.pkg }.toSet()
+            if (defaults.isNotEmpty()) ctx.dataStore.edit { it[Keys.PINNED] = defaults }
         }
     }
 
-    BackHandler(enabled = currentRoute != ScreenRoute.HOME) {
-        currentRoute = ScreenRoute.HOME
-    }
+    BackHandler(enabled = tab != Tab.HOME) { tab = Tab.HOME }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
-            background = BgObsidian,
-            surface = CardGlass,
-            primary = AccentCyan,
-            onBackground = TextPrimary,
-            onSurface = TextPrimary
+            background = BgDark, surface = CardBg, primary = Cyan,
+            onBackground = TxtMain, onSurface = TxtMain
         )
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(BgObsidian)
-        ) {
-            WallpaperCanvas(wallpaperId = wallpaperId)
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 36.dp, vertical = 24.dp)
-            ) {
-                TopSystemStatusBar(
-                    wallpaperId = wallpaperId,
-                    onCycleWallpaper = {
-                        scope.launch {
-                            context.dataStore.edit { prefs ->
-                                prefs[PrefKeys.WALLPAPER_ID] = (wallpaperId + 1) % 4
-                            }
-                        }
-                    },
-                    onOpenLauncherGuide = { showLauncherGuideDialog = true }
+        Box(Modifier.fillMaxSize().background(BgDark)) {
+            ThemeBackdrop(theme)
+            Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
+                TopBar(
+                    theme = theme,
+                    onTheme = { scope.launch { ctx.dataStore.edit { it[Keys.THEME] = (theme + 1) % 4 } } },
+                    onGuide = { showGuide = true }
                 )
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                when (currentRoute) {
-                    ScreenRoute.HOME -> HomeLauncherScreen(
-                        allApps = allApps,
-                        pinnedPackages = pinnedPackages,
-                        hiddenPackages = hiddenPackages,
-                        isLoading = isLoadingApps,
-                        onLaunchApp = { launchTvApp(context, it) },
-                        onLongPressApp = { selectedAppForMenu = it },
-                        onNavigateCleaner = { currentRoute = ScreenRoute.CLEANER },
-                        onNavigateDrawer = { currentRoute = ScreenRoute.DRAWER },
-                        onOpenSystemSettings = {
-                            runCatching {
-                                context.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                })
-                            }
-                        }
+                Spacer(Modifier.height(16.dp))
+                when (tab) {
+                    Tab.HOME -> HomeView(
+                        apps = apps, pinned = pinned, hidden = hidden, loading = loading,
+                        onOpen = { openApp(ctx, it) },
+                        onMenu = { menuApp = it },
+                        onCleaner = { tab = Tab.CLEANER },
+                        onDrawer = { tab = Tab.DRAWER },
+                        onSettings = { openSettings(ctx, Settings.ACTION_SETTINGS) }
                     )
-
-                    ScreenRoute.CLEANER -> SmartCleanerScreen(
-                        allApps = allApps,
-                        onBack = { currentRoute = ScreenRoute.HOME },
-                        onOpenAppDetails = { openAppSystemDetails(context, it.packageName) }
+                    Tab.CLEANER -> CleanerView(
+                        apps = apps,
+                        onBack = { tab = Tab.HOME },
+                        onDetails = { openAppDetails(ctx, it.pkg) }
                     )
-
-                    ScreenRoute.DRAWER -> AppDrawerScreen(
-                        allApps = allApps,
-                        pinnedPackages = pinnedPackages,
-                        hiddenPackages = hiddenPackages,
-                        onBack = { currentRoute = ScreenRoute.HOME },
-                        onLaunchApp = { launchTvApp(context, it) },
-                        onLongPressApp = { selectedAppForMenu = it }
+                    Tab.DRAWER -> DrawerView(
+                        apps = apps, pinned = pinned, hidden = hidden,
+                        onBack = { tab = Tab.HOME },
+                        onOpen = { openApp(ctx, it) },
+                        onMenu = { menuApp = it }
                     )
                 }
             }
 
-            selectedAppForMenu?.let { targetApp ->
-                val isPinned = pinnedPackages.contains(targetApp.packageName)
-                val isHidden = hiddenPackages.contains(targetApp.packageName)
-                AppContextMenuDialog(
-                    app = targetApp,
-                    isPinned = isPinned,
-                    isHidden = isHidden,
-                    onDismiss = { selectedAppForMenu = null },
-                    onOpenApp = {
-                        selectedAppForMenu = null
-                        launchTvApp(context, targetApp)
-                    },
-                    onTogglePin = {
-                        scope.launch {
-                            context.dataStore.edit { prefs ->
-                                val mutable = pinnedPackages.toMutableSet()
-                                if (isPinned) mutable.remove(targetApp.packageName)
-                                else mutable.add(targetApp.packageName)
-                                prefs[PrefKeys.PINNED_APPS] = mutable
-                            }
+            menuApp?.let { app ->
+                val isPin = pinned.contains(app.pkg)
+                val isHid = hidden.contains(app.pkg)
+                Dialog(onDismissRequest = { menuApp = null }) {
+                    Column(
+                        Modifier.width(360.dp).clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF111622)).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(app.label, color = TxtMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(app.pkg, color = TxtSub, fontSize = 12.sp)
+                        Spacer(Modifier.height(4.dp))
+                        GlassCard(Modifier.fillMaxWidth(), Cyan, { menuApp = null; openApp(ctx, app) }) {
+                            Text("Buka Aplikasi", Modifier.padding(14.dp), fontWeight = FontWeight.SemiBold)
                         }
-                        selectedAppForMenu = null
-                    },
-                    onToggleHide = {
-                        scope.launch {
-                            context.dataStore.edit { prefs ->
-                                val mutableHidden = hiddenPackages.toMutableSet()
-                                val mutablePinned = pinnedPackages.toMutableSet()
-                                if (isHidden) {
-                                    mutableHidden.remove(targetApp.packageName)
-                                } else {
-                                    mutableHidden.add(targetApp.packageName)
-                                    mutablePinned.remove(targetApp.packageName)
+                        GlassCard(Modifier.fillMaxWidth(), Emerald, {
+                            scope.launch {
+                                ctx.dataStore.edit {
+                                    val m = pinned.toMutableSet()
+                                    if (isPin) m.remove(app.pkg) else m.add(app.pkg)
+                                    it[Keys.PINNED] = m
                                 }
-                                prefs[PrefKeys.HIDDEN_APPS] = mutableHidden
-                                prefs[PrefKeys.PINNED_APPS] = mutablePinned
                             }
+                            menuApp = null
+                        }) {
+                            Text(if (isPin) "Lepas dari Beranda" else "Sematkan ke Beranda", Modifier.padding(14.dp), fontWeight = FontWeight.SemiBold)
                         }
-                        selectedAppForMenu = null
-                    },
-                    onOpenInfo = {
-                        selectedAppForMenu = null
-                        openAppSystemDetails(context, targetApp.packageName)
+                        GlassCard(Modifier.fillMaxWidth(), Amber, {
+                            scope.launch {
+                                ctx.dataStore.edit {
+                                    val h = hidden.toMutableSet()
+                                    val p = pinned.toMutableSet()
+                                    if (isHid) h.remove(app.pkg) else { h.add(app.pkg); p.remove(app.pkg) }
+                                    it[Keys.HIDDEN] = h; it[Keys.PINNED] = p
+                                }
+                            }
+                            menuApp = null
+                        }) {
+                            Text(if (isHid) "Tampilkan Aplikasi" else "Sembunyikan (Bloatware)", Modifier.padding(14.dp), fontWeight = FontWeight.SemiBold)
+                        }
+                        GlassCard(Modifier.fillMaxWidth(), Rose, { menuApp = null; openAppDetails(ctx, app.pkg) }) {
+                            Text("Info Aplikasi / Force Stop / Uninstall", Modifier.padding(14.dp), fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                )
+                }
             }
 
-            if (showLauncherGuideDialog) {
-                LauncherSetupDialog(
-                    onDismiss = { showLauncherGuideDialog = false },
-                    onOpenHomeSettings = {
-                        showLauncherGuideDialog = false
-                        runCatching {
-                            context.startActivity(Intent(Settings.ACTION_HOME_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            })
-                        }.onFailure {
-                            runCatching {
-                                context.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                })
-                            }
+            if (showGuide) {
+                Dialog(onDismissRequest = { showGuide = false }) {
+                    Column(
+                        Modifier.width(440.dp).clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF111622)).padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Jadikan CleanTV Launcher Utama", color = Cyan, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "1. Klik Buka Pengaturan Beranda di bawah lalu pilih CleanTV.\n" +
+                            "2. Khusus Google TV, jalankan via ADB TV di HP:\n" +
+                            "cmd package set-home-activity com.cleantv.launcher/.MainActivity",
+                            color = TxtMain, fontSize = 13.sp, lineHeight = 18.sp
+                        )
+                        GlassCard(Modifier.fillMaxWidth(), Emerald, {
+                            showGuide = false
+                            openSettings(ctx, Settings.ACTION_HOME_SETTINGS)
+                        }) {
+                            Text("Buka Pengaturan Aplikasi Beranda", Modifier.padding(14.dp), fontWeight = FontWeight.SemiBold)
                         }
                     }
-                )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun WallpaperCanvas(wallpaperId: Int) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        when (wallpaperId) {
-            0 -> {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF0E1D2F), BgObsidian),
-                        center = Offset(size.width * 0.25f, size.height * 0.2f),
-                        radius = size.width * 0.75f
-                    )
-                )
-            }
-            1 -> {
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFF091B26), Color(0xFF0D1326), BgObsidian)
-                    )
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(AccentEmerald.copy(alpha = 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.8f, size.height * 0.2f),
-                        radius = size.width * 0.45f
-                    ),
-                    radius = size.width * 0.45f,
-                    center = Offset(size.width * 0.8f, size.height * 0.2f)
-                )
-            }
-            2 -> {
-                drawRect(BgObsidian)
-                val step = 64.dp.toPx()
-                var x = 0f
-                while (x < size.width) {
-                    drawLine(
-                        color = AccentCyan.copy(alpha = 0.05f),
-                        start = Offset(x, 0f),
-                        end = Offset(x, size.height),
-                        strokeWidth = 1f
-                    )
-                    x += step
-                }
-                var y = 0f
-                while (y < size.height) {
-                    drawLine(
-                        color = AccentCyan.copy(alpha = 0.05f),
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 1f
-                    )
-                    y += step
-                }
-            }
-            else -> {
-                drawRect(Color(0xFF030406))
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun TopSystemStatusBar(
-    wallpaperId: Int,
-    onCycleWallpaper: () -> Unit,
-    onOpenLauncherGuide: () -> Unit
+private fun HomeView(
+    apps: List<TvApp>, pinned: Set<String>, hidden: Set<String>, loading: Boolean,
+    onOpen: (TvApp) -> Unit, onMenu: (TvApp) -> Unit, onCleaner: () -> Unit, onDrawer: () -> Unit, onSettings: () -> Unit
 ) {
-    val context = LocalContext.current
-    var timeText by remember { mutableStateOf("") }
-    var dateText by remember { mutableStateOf("") }
-    var ramInfoText by remember { mutableStateOf("RAM --") }
-    var storageInfoText by remember { mutableStateOf("Storage --") }
-    var isOnline by remember { mutableStateOf(true) }
+    val favs = remember(apps, pinned, hidden) { apps.filter { pinned.contains(it.pkg) && !hidden.contains(it.pkg) } }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+        Column {
+            Text("AKSES CEPAT & OPTIMASI", color = TxtSub, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                GlassCard(Modifier.weight(1f).height(92.dp), Emerald, onCleaner) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("Smart Cleaner", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Emerald)
+                        Text("Bersihkan sampah & cache", fontSize = 12.sp, color = TxtSub)
+                    }
+                }
+                GlassCard(Modifier.weight(1f).height(92.dp), Cyan, onDrawer) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("Semua Aplikasi", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Cyan)
+                        Text("${apps.count { !hidden.contains(it.pkg) }} aplikasi terpasang", fontSize = 12.sp, color = TxtSub)
+                    }
+                }
+                GlassCard(Modifier.weight(1f).height(92.dp), Amber, onSettings) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("Pengaturan TV", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Amber)
+                        Text("Wi-Fi, Bluetooth & Sistem", fontSize = 12.sp, color = TxtSub)
+                    }
+                }
+            }
+        }
+
+        Column {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("APLIKASI FAVORIT (TAHAN OK UNTUK ATUR)", color = TxtSub, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                GlassCard(onClick = onDrawer) { Text("+ Tambah Aplikasi", Modifier.padding(12.dp, 6.dp), fontSize = 12.sp) }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (loading) {
+                Text("Memuat daftar aplikasi...", color = TxtSub)
+            } else if (favs.isEmpty()) {
+                GlassCard(onClick = onDrawer) { Text("Belum ada favorit. Klik OK untuk pilih aplikasi.", Modifier.padding(20.dp)) }
+            } else {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(favs, key = { it.pkg }) { app ->
+                        GlassCard(Modifier.width(168.dp).height(126.dp), Cyan, { onOpen(app) }, { onMenu(app) }) {
+                            Column(Modifier.fillMaxSize().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                Image(app.icon, app.label, contentScale = if (app.isBanner) ContentScale.Crop else ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(70.dp).clip(RoundedCornerShape(8.dp)))
+                                Spacer(Modifier.height(6.dp))
+                                Text(app.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg.copy(0.6f)).padding(14.dp, 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Navigasi Remote: Panah arah • OK buka • Tahan OK untuk Pin/Sembunyikan", color = TxtSub, fontSize = 11.sp)
+            Text("0 Iklan • Ultra-Ringan", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun CleanerView(apps: List<TvApp>, onBack: () -> Unit, onDetails: (TvApp) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var junk by remember { mutableStateOf<Pair<List<File>, Long>>(emptyList<File>() to 0L) }
+    var status by remember { mutableStateOf("Memindai file sampah & cache...") }
 
     LaunchedEffect(Unit) {
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val dateFmt = SimpleDateFormat("EEE, dd MMM", Locale("id", "ID"))
-        while (true) {
-            val now = Date()
-            timeText = timeFmt.format(now)
-            dateText = dateFmt.format(now)
-
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            val memInfo = ActivityManager.MemoryInfo()
-            am.getMemoryInfo(memInfo)
-            val availMb = memInfo.availMem / (1024 * 1024)
-            val totalMb = memInfo.totalMem / (1024 * 1024)
-            ramInfoText = "RAM Bebas: ${availMb}MB / ${totalMb}MB"
-
-            val stat = StatFs(Environment.getDataDirectory().path)
-            val availGb = (stat.availableBlocksLong * stat.blockSizeLong) / (1024.0 * 1024.0 * 1024.0)
-            storageInfoText = String.format(Locale.US, "Sisa Ruang: %.1f GB", availGb)
-
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-            isOnline = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-
-            delay(3000)
-        }
+        junk = scanJunk(ctx)
+        status = String.format(Locale.US, "Ditemukan %d file sampah (%.2f MB)", junk.first.size, junk.second / 1048576.0)
     }
 
-    val wallpaperNames = listOf("Obsidian", "Aurora", "Cyber Grid", "OLED Black")
+    val heavy = remember(apps) { apps.filter { !it.isSys || it.sizeMb > 25f }.sortedByDescending { it.sizeMb } }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(AccentCyan.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                CleanTvVectorIcon(type = "spark", tint = AccentCyan, modifier = Modifier.size(22.dp))
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassCard(onClick = onBack) { Text("← Beranda", Modifier.padding(12.dp, 8.dp), fontSize = 12.sp) }
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Text("Smart Cleaner & RAM Optimizer", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text(status, color = Emerald, fontSize = 12.sp)
+                }
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = "CleanTV",
-                    color = TextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Ultra-Light TV OS",
-                    color = AccentCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassCard(accent = Emerald, onClick = {
+                    scope.launch {
+                        val freed = deleteJunk(junk.first)
+                        junk = scanJunk(ctx)
+                        status = String.format(Locale.US, "Berhasil membersihkan %.2f MB sampah!", freed / 1048576.0)
+                    }
+                }) { Text("Hapus Sampah", Modifier.padding(14.dp, 8.dp), fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+
+                GlassCard(accent = Cyan, onClick = {
+                    val ok = runCatching { Runtime.getRuntime().exec(arrayOf("sh", "-c", "pm trim-caches 999G")).waitFor() == 0 }.getOrDefault(false)
+                    if (ok) status = "Trim cache sistem berhasil!" else openSettings(ctx, Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+                }) { Text("Trim Cache Sistem", Modifier.padding(14.dp, 8.dp), fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             }
         }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            StatusBadgePill(text = ramInfoText, accentColor = AccentEmerald)
-            StatusBadgePill(text = storageInfoText, accentColor = AccentCyan)
-            StatusBadgePill(
-                text = if (isOnline) "Online" else "Offline",
-                accentColor = if (isOnline) AccentEmerald else AccentAmber
-            )
-
-            TvGlassButton(
-                label = "Tema: ${wallpaperNames[wallpaperId % 4]}",
-                onClick = onCycleWallpaper
-            )
-
-            TvGlassButton(
-                label = "Set Default",
-                onClick = onOpenLauncherGuide
-            )
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = timeText,
-                    color = TextPrimary,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = dateText,
-                    color = TextSecondary,
-                    fontSize = 12.sp
-                )
+        Spacer(Modifier.height(14.dp))
+        Text("PILIH APLIKASI UNTUK PAKSA BERHENTI & HAPUS CACHE:", color = TxtSub, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(heavy, key = { it.pkg }) { app ->
+                GlassCard(Modifier.fillMaxWidth(), Cyan, { onDetails(app) }) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp, 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(app.icon, app.label, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(app.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${app.pkg} • ${String.format(Locale.US, "%.1f MB", app.sizeMb)}", color = TxtSub, fontSize = 11.sp)
+                            }
+                        }
+                        Text("Paksa Berhenti & Cache →", color = Rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StatusBadgePill(text: String, accentColor: Color) {
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(CardGlass.copy(alpha = 0.85f))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(accentColor)
-        )
-        Spacer(modifier = Modifier.width(7.dp))
-        Text(
-            text = text,
-            color = TextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-        )
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun TvGlassButton(
-    label: String,
-    accent: Color = AccentCyan,
-    onClick: () -> Unit
+private fun DrawerView(
+    apps: List<TvApp>, pinned: Set<String>, hidden: Set<String>,
+    onBack: () -> Unit, onOpen: (TvApp) -> Unit, onMenu: (TvApp) -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = CardGlass.copy(alpha = 0.85f),
-            contentColor = TextPrimary,
-            focusedContainerColor = accent.copy(alpha = 0.22f),
-            focusedContentColor = TextPrimary
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))),
-            focusedBorder = Border(BorderStroke(2.dp, accent))
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
-        glow = ClickableSurfaceDefaults.glow(
-            focusedGlow = Glow(elevationColor = accent.copy(alpha = 0.35f), elevation = 12.dp)
-        )
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-        )
+    var showHidden by remember { mutableStateOf(false) }
+    val list = remember(apps, hidden, showHidden) {
+        if (showHidden) apps.filter { hidden.contains(it.pkg) } else apps.filter { !hidden.contains(it.pkg) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassCard(onClick = onBack) { Text("← Beranda", Modifier.padding(12.dp, 8.dp), fontSize = 12.sp) }
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Text(if (showHidden) "Tersembunyi (${list.size})" else "Semua Aplikasi (${list.size})", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text("OK buka • Tahan OK untuk Pin atau Sembunyikan", color = TxtSub, fontSize = 12.sp)
+                }
+            }
+            GlassCard(accent = Amber, onClick = { showHidden = !showHidden }) {
+                Text(if (showHidden) "Aplikasi Aktif" else "Tersembunyi (${hidden.size})", Modifier.padding(14.dp, 8.dp), fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        LazyVerticalGrid(GridCells.Adaptive(156.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(list, key = { it.pkg }) { app ->
+                val isPin = pinned.contains(app.pkg)
+                GlassCard(Modifier.height(128.dp), Cyan, { onOpen(app) }, { onMenu(app) }) {
+                    Column(Modifier.fillMaxSize().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Image(app.icon, app.label, contentScale = if (app.isBanner) ContentScale.Crop else ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(8.dp)))
+                        Spacer(Modifier.height(6.dp))
+                        Text(if (isPin) "★ ${app.label}" else app.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
     }
 }
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun HomeLauncherScreen(
-    allApps: List<TvAppInfo>,
-    pinnedPackages: Set<String>,
-    hiddenPackages: Set<String>,
-    isLoading: Boolean,
-    onLaunchApp: (TvAppInfo) -> Unit,
-    onLongPressApp: (TvAppInfo) -> Unit,
-    onNavigateCleaner: 
